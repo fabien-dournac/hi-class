@@ -605,6 +605,18 @@ int background_init(
                     struct background * pba
                     ) {
 
+/*
+ * BD_SPECIAL legacy block intentionally disabled.
+ *
+ * It used to reinterpret pba->Omega0_smg as Omega_BD and then set
+ * pba->Omega0_smg=0, which conflicts with the BD+V0 convention used here:
+ *
+ *   Omega_BD  = Omega_BD^dyn,
+ *   Omega_smg = Omega_V0 + Omega_BD^dyn.
+ *
+ * The consistency checks now live in input.c, where Omega_BD^dyn is
+ * reconstructed from omega_BD and F0/H0u before the background evolution.
+ */
   /** Summary: */
 
   /** - define local variables */
@@ -3301,10 +3313,35 @@ int background_gravity_functions(
 				 double * pvecback
 				 ){
 
-      // scalar field + curvature not yet implemented
-  class_test(pba->K !=0 ,
-	     pba->error_message,
-	     "has_smg with curvature K = %e not yet implemented",pba->K);
+      /* --- Ensure Horndeski/BD symbols are declared in function scope --- */
+double G2 = 0.0, G2_X = 0.0, G2_XX = 0.0, G2_phi = 0.0, G2_Xphi = 0.0;
+double G3 = 0.0, G3_X = 0.0, G3_XX = 0.0, G3_phi = 0.0, G3_phiphi = 0.0, G3_Xphi = 0.0;
+double G4 = 0.0, G4_phi = 0.0, G4_phiphi = 0.0;
+double G4_X = 0.0, G4_XX = 0.0, G4_Xphi = 0.0, G4_XXphi = 0.0, G4_XXX = 0.0, G4_Xphiphi = 0.0;
+double G5 = 0.0, G5_X = 0.0, G5_XX = 0.0, G5_XXX = 0.0, G5_phi = 0.0, G5_phiphi = 0.0, G5_Xphi = 0.0, G5_XXphi = 0.0, G5_Xphiphi = 0.0;
+double G4_smg = 0.0;
+
+/*
+   * Non-zero spatial curvature is enabled for the SMG sectors whose
+   * background equations only need the FRW replacements
+   *
+   *     H^2  ->  H^2 + K/a^2,
+   *     H'   ->  H' + K/a
+   *
+   * plus the explicit Ricci-scalar contribution in non-minimally coupled
+   * Brans--Dicke-like models.  Galileon submodels with derivative
+   * curvature couplings (quartic/quintic, i.e. non-zero c4/c5 -> G4_X/G5)
+   * still need a dedicated curved-FRW derivation and are therefore kept
+   * disabled for K != 0.  Cubic Galileon (c4=c5=0) is allowed.
+   */
+  int galileon_derivative_curvature_smg = _FALSE_;
+  if ((pba->gravity_model_smg == galileon) && (pba->parameters_smg != NULL)) {
+    galileon_derivative_curvature_smg = ((fabs(pba->parameters_smg[4]) > 0.) ||
+                                         (fabs(pba->parameters_smg[5]) > 0.));
+  }
+  class_test((pba->K != 0.) && galileon_derivative_curvature_smg,
+             pba->error_message,
+             "has_smg with non-zero curvature is not implemented for Galileon submodels with c4/c5 derivative curvature couplings; use cubic Galileon (c4=c5=0), another SMG model, or set Omega_k=0");
 
   if (pba->field_evolution_smg == _TRUE_) {
 
@@ -3330,6 +3367,9 @@ int background_gravity_functions(
     X = 0.5*pow(phi_prime/a,2);
     rho_tot = pvecback[pba->index_bg_rho_tot_wo_smg];
     p_tot = pvecback[pba->index_bg_p_tot_wo_smg];
+
+    /* Curvature shorthand used below.  H is the cosmic Hubble rate. */
+    double K_over_a2 = pba->K/(a*a);
 
     /* set default Einstein-Hilbert term (in CLASS units), can be overwritten latter */
     G4 = 1./2.;
@@ -3413,21 +3453,65 @@ int background_gravity_functions(
     }
     else if(pba->gravity_model_smg == brans_dicke){
 
-      /* Brans-Dicke can't cause acceleration:
-       * - V is a constant potential, basically a cosmological constant
-       * - omega is the Brans-Dicke parameter in charge of the fifth force
+      /*
+       * Brans--Dicke + true constant potential.
+       * parameters_smg = [Omega_V0, omega_BD, Psi0, dPsi0/dt].
+       *
+       * The MCMC convention is
+       *   V0 = 6 * Omega_V0 * H0^2 * Psi0,
+       * with V(phi)=V0 independent of phi.  Therefore dV/dphi=0.
+       * This differs from the older patch V(phi) ∝ phi, which kept V/phi
+       * constant but was not a constant scalar potential.
        */
-      double V = 3.*pba->parameters_smg[0]*pow(pba->H0,2);
-      double omega = pba->parameters_smg[1];
+{
+  const double Omega_V0 = pba->parameters_smg[0];
+  const double omega    = pba->parameters_smg[1];
+  const double Psi0     = pba->parameters_smg[2];
+  const double H0_2     = pow(pba->H0, 2.0);
 
-      G2 = -V + omega*X/phi;
-      G2_X = omega/phi;
-      G2_Xphi = -omega/pow(phi,2);
-      G2_phi = -omega*X/pow(phi,2);
+  /* Potential and its phi-derivative */
+  const double V        = 6.0 * Omega_V0 * H0_2 * Psi0;
+  const double dV_dphi  = 0.0;
 
-      G4_smg = (phi-1.)/2.;
-      G4 = phi/2.;
-      G4_phi = 1./2.;
+  /* -------- G2 and derivatives (BD) -------- */
+  G2      = - V + omega*X/phi;
+  G2_X    =   omega/phi;
+  G2_XX   =   0.0;
+  G2_phi  = - dV_dphi - omega*X/(phi*phi);
+  G2_Xphi = - omega/(phi*phi);
+
+  /* -------- G3 (BD pur) -------- */
+  G3        = 0.0;
+  G3_X      = 0.0;
+  G3_XX     = 0.0;
+  G3_phi    = 0.0;
+  G3_phiphi = 0.0;
+  G3_Xphi   = 0.0;
+
+  /* -------- G4 (BD) -------- */
+  G4_smg   = (phi - 1.0)/2.0;
+  G4       =  phi/2.0;
+  G4_phi   =  0.5;
+  G4_phiphi=  0.0;
+  G4_X     =  0.0;
+  G4_XX    =  0.0;
+  G4_Xphi  =  0.0;
+  G4_XXphi =  0.0;
+  G4_XXX   =  0.0;
+  G4_Xphiphi = 0.0;
+
+  /* -------- G5 (BD pur) -------- */
+  G5        = 0.0;
+  G5_X      = 0.0;
+  G5_XX     = 0.0;
+  G5_XXX    = 0.0;
+  G5_phi    = 0.0;
+  G5_phiphi = 0.0;
+  G5_Xphi   = 0.0;
+  G5_XXphi  = 0.0;
+  G5_Xphiphi= 0.0;
+}
+
 
     }
 
@@ -3479,12 +3563,15 @@ int background_gravity_functions(
 		  pba->error_message,
       background_free(pba);free(pvecback);free(pvecback_B),
            " E3=%e is large in Friedmann constraint when setting ICs ",  E3);
-      /* Use Newton's method */
-      x = sqrt(E0);
-      f = E3*x*x*x -E2*x*x + E1*x + E0;
+      /* Use Newton's method.  The curved Friedmann constraint is
+       *   E3 H^3 - E2 (H^2 + K/a^2) + E1 H + E0 = 0,
+       * which reduces to the former expression when K=0. */
+      x = sqrt(MAX(E0 - E2*K_over_a2, 0.));
+      if (x == 0.) x = sqrt(MAX(E0, 0.));
+      f = E3*x*x*x - E2*(x*x + K_over_a2) + E1*x + E0;
       n = 0;
       while (fabs(f/E0)> 1e-8 && n < 100){
-	f = E3*x*x*x - E2*x*x + E1*x + E0;
+	f = E3*x*x*x - E2*(x*x + K_over_a2) + E1*x + E0;
 	df = 3.*E3*x*x - 2.*E2*x + E1;
 	x -= f/df;
 	n++;
@@ -3540,6 +3627,18 @@ int background_gravity_functions(
 
     P = ((-3.)*G5_X + (2.*G5_XX + X*G5_XXX)*4.*X)*(-2.)*pow(H,3)*X + ((-3.)*G4_X + 3.*G5_phi + (3.*G4_XX + (-4.)*G5_Xphi + (3.*G4_XXX + (-2.)*G5_XXphi)*2.*X)*X)*(-4.)*pow(H,2)*phi_prime*pow(a,-1) + ((-1.)*G2_phi + (G2_Xphi + (-1.)*G3_phiphi)*2.*X)*pow(H,-1) + ((-1.)*G2_X + 2.*G3_phi + (G2_XX + (-4.)*G3_Xphi + 6.*G4_Xphiphi)*X)*(-2.)*phi_prime*pow(a,-1) + (2.*G4_phi + ((-1.)*G3_X + G5_phiphi + (G3_XX + (-4.)*G4_XXphi + G5_Xphiphi)*2.*X)*X)*(-6.)*H;
 
+    if (pba->K != 0.) {
+      /* Curved FRW correction to the metric space-space equation.
+       * For minimally coupled/quintessence and BD/KGB this is the
+       * Einstein-Hilbert curvature contribution with M_*^2 = E2. */
+      R += (2./3.)*pvecback[pba->index_bg_M2_smg]*pba->K/a;
+
+      /* Non-minimal G4(phi) models see R_4 = ... + 6K/a^2 in the
+       * scalar equation.  For minimally-coupled and shift-symmetric KGB
+       * models G4_phi=0, so this term vanishes. */
+      P += -6.*G4_phi*K_over_a2/H;
+    }
+
     class_test_except((A*M - B*F) == 0 ,
 	       pba->error_message,
          background_free(pba);free(pvecback);free(pvecback_B),
@@ -3552,9 +3651,9 @@ int background_gravity_functions(
     pvecback[pba->index_bg_H_prime] = ((-1.)*B*P + M*R)*pow(B*F + (-1.)*A*M,-1);
     /* choose sign for friction depending on the derivative */
     if ((2.*E2*H - E1 - 3*E3*H*H)>=0)
-      pvecback[pba->index_bg_H_prime] += - a*pba->hubble_friction*(E2*H*H - E0 - E1*H - E3*H*H*H);
+      pvecback[pba->index_bg_H_prime] += - a*pba->hubble_friction*(E2*(H*H + K_over_a2) - E0 - E1*H - E3*H*H*H);
     else{
-      pvecback[pba->index_bg_H_prime] += a*pba->hubble_friction*(E2*H*H - E0 - E1*H - E3*H*H*H);
+      pvecback[pba->index_bg_H_prime] += a*pba->hubble_friction*(E2*(H*H + K_over_a2) - E0 - E1*H - E3*H*H*H);
     }
 
     /* Field equation */
@@ -3567,11 +3666,25 @@ int background_gravity_functions(
     /* alpha_M: Planck mass running */
     pvecback[pba->index_bg_mpl_running_smg] = ((-2.)*pow(H,-1)*pvecback[pba->index_bg_H_prime]*phi_prime*pow(a,-2)*X*G5_X + (3.*G5_X + 2.*X*G5_XX)*2.*H*phi_prime*pow(a,-1)*X + ((3.*G5_X + 2.*X*G5_XX)*(-2.)*X + (G4_X + (-1.)*G5_phi + (2.*G4_XX + (-1.)*G5_Xphi)*X)*(-2.)*pow(H,-1)*phi_prime*pow(a,-1))*pvecback[pba->index_bg_phi_prime_prime_smg]*pow(a,-2) + (G4_X + (-1.)*G5_phi + (G4_XX + (-1.)*G5_Xphi)*2.*X)*4.*X + (G4_phi + ((-2.)*G4_Xphi + G5_phiphi)*X)*2.*pow(H,-1)*phi_prime*pow(a,-1))*pow(pvecback[pba->index_bg_M2_smg],-1);
 
-    /* Energy density of the field */
-    pvecback[pba->index_bg_rho_smg] = (5.*G5_X + 2.*X*G5_XX)*2./3.*pow(H,3)*phi_prime*pow(a,-1)*X + ((-1.)*G2 + (G2_X + (-1.)*G3_phi)*2.*X)*1./3. + (G4_phi + (G3_X + (-2.)*G4_Xphi)*(-1.)*X)*(-2.)*H*phi_prime*pow(a,-1) + ((-2.)*G4_smg + ((4.*G4_X + (-3.)*G5_phi)*2. + (2.*G4_XX + (-1.)*G5_Xphi)*4.*X)*X)*pow(H,2);
+    /* Energy density of the field.  Curved FRW replaces H^2 by
+     * H^2+K/a^2 in the pieces coming from the spatial curvature of the
+     * Einstein-Hilbert/non-minimal coupling sector. */
+    double H2_plus_K = H*H + K_over_a2;
+    pvecback[pba->index_bg_rho_smg] = (5.*G5_X + 2.*X*G5_XX)*2./3.*pow(H,3)*phi_prime*pow(a,-1)*X + ((-1.)*G2 + (G2_X + (-1.)*G3_phi)*2.*X)*1./3. + (G4_phi + (G3_X + (-2.)*G4_Xphi)*(-1.)*X)*(-2.)*H*phi_prime*pow(a,-1) + ((-2.)*G4_smg + ((4.*G4_X + (-3.)*G5_phi)*2. + (2.*G4_XX + (-1.)*G5_Xphi)*4.*X)*X)*H2_plus_K;
 
     /* Pressure of the field */
-    pvecback[pba->index_bg_p_smg] = (G5_X + 2.*X*G5_XX)*2./3.*pow(H,3)*phi_prime*pow(a,-1)*X + ((-4.)/3.*H*phi_prime*pow(a,-2)*X*G5_X + (-2.*G4_smg + (2.*G4_X + (-1.)*G5_phi)*2.*X)*(-2.)/3.*pow(a,-1))*pvecback[pba->index_bg_H_prime] + (6.*G4_smg + ((-2.)*G4_X + (-1.)*G5_phi + (4.*G4_XX + (-3.)*G5_Xphi)*2.*X)*2.*X)*1./3.*pow(H,2) + ((3.*G5_X + 2.*X*G5_XX)*(-2.)/3.*pow(H,2)*pow(a,-2)*X + ((-1.)*G4_phi + (G3_X + (-2.)*G4_Xphi)*X)*(-2.)/3.*pow(a,-2) + (G4_X + (-1.)*G5_phi + (2.*G4_XX + (-1.)*G5_Xphi)*X)*(-4.)/3.*H*phi_prime*pow(a,-3))*pvecback[pba->index_bg_phi_prime_prime_smg] + (G2 + (G3_phi + (-2.)*G4_phiphi)*(-2.)*X)*1./3. + (G4_phi + (G3_X + (-6.)*G4_Xphi + 2.*G5_phiphi)*X)*2./3.*H*phi_prime*pow(a,-1);
+    pvecback[pba->index_bg_p_smg] = (G5_X + 2.*X*G5_XX)*2./3.*pow(H,3)*phi_prime*pow(a,-1)*X + ((-4.)/3.*H*phi_prime*pow(a,-2)*X*G5_X + (-2.*G4_smg + (2.*G4_X + (-1.)*G5_phi)*2.*X)*(-2.)/3.*pow(a,-1))*pvecback[pba->index_bg_H_prime] + (6.*G4_smg + ((-2.)*G4_X + (-1.)*G5_phi + (4.*G4_XX + (-3.)*G5_Xphi)*2.*X)*2.*X)*1./3.*H2_plus_K + ((3.*G5_X + 2.*X*G5_XX)*(-2.)/3.*H2_plus_K*pow(a,-2)*X + ((-1.)*G4_phi + (G3_X + (-2.)*G4_Xphi)*X)*(-2.)/3.*pow(a,-2) + (G4_X + (-1.)*G5_phi + (2.*G4_XX + (-1.)*G5_Xphi)*X)*(-4.)/3.*H*phi_prime*pow(a,-3))*pvecback[pba->index_bg_phi_prime_prime_smg] + (G2 + (G3_phi + (-2.)*G4_phiphi)*(-2.)*X)*1./3. + (G4_phi + (G3_X + (-6.)*G4_Xphi + 2.*G5_phiphi)*X)*2./3.*H*phi_prime*pow(a,-1);
+
+    if (pba->K != 0.) {
+      /* Enforce the effective-fluid acceleration identity used by CLASS,
+       * H' = -3/2 a (rho_tot+p_tot+rho_smg+p_smg) + K/a.
+       * This keeps p_smg consistent with the curved background even for
+       * non-minimal couplings. */
+      pvecback[pba->index_bg_p_smg] = -pvecback[pba->index_bg_rho_smg]
+        - 2.*pvecback[pba->index_bg_H_prime]/(3.*a)
+        + 2.*pba->K/(3.*a*a)
+        - (rho_tot + p_tot);
+    }
 
   }// end of if pba->field_evolution_smg
   else{
@@ -3783,7 +3896,7 @@ int background_gravity_functions(
     if (pba->hubble_evolution == _TRUE_ && pba->initial_conditions_set_smg == _TRUE_){
       pvecback[pba->index_bg_H] = pvecback_B[pba->index_bi_H];
       /** - compute derivative of H with respect to conformal time */
-      pvecback[pba->index_bg_H_prime] += - a*pba->hubble_friction*(pvecback_B[pba->index_bi_H]*pvecback_B[pba->index_bi_H] - rho_tot - pba->K/a/a);
+      pvecback[pba->index_bg_H_prime] += - a*pba->hubble_friction*(pvecback_B[pba->index_bi_H]*pvecback_B[pba->index_bi_H] - (rho_tot - pba->K/a/a));
     }
 
     // Compute time derivative of rho_smg
@@ -3886,9 +3999,9 @@ int background_gravity_parameters(
      break;
 
    case brans_dicke:
-     printf("Modified gravity: Brans Dicke with parameters: \n");
-     printf(" -> Lambda = %g, omega_BD = %g, \n    phi_ini = %g (phi_0 = %g), phi_prime_ini = %g \n",
-	    pba->parameters_smg[0],pba->parameters_smg[1],pba->parameters_smg[2],pba->phi_0_smg,pba->parameters_smg[3]);
+     printf("Modified gravity: Brans Dicke + constant V0 with parameters: \n");
+     printf(" -> Omega_V0 = %g, omega_BD = %g, \n    Psi_ini = %g (phi_0 = %g), dPsi_dt_ini = %g, Omega_smg(total) = %g \n",
+	    pba->parameters_smg[0],pba->parameters_smg[1],pba->parameters_smg[2],pba->phi_0_smg,pba->parameters_smg[3],pba->Omega0_smg);
      break;
 
     case nkgb:

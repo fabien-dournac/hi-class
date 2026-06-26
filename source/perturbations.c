@@ -6196,7 +6196,7 @@ int perturb_einstein(
   /** - define local variables */
 
   double k2=0.,a=0.,a2=0.,a_prime_over_a=0.;
-  double s2_squared=0.;
+  double s2_squared=0., k2_eff=0.;
   double shear_g = 0.;
   double D=0., cs2num=0., cs2num_p=0.;
   double l1=0., l2=0., l3=0., l4=0., l5=0., l6=0., l7=0., l8=0., l9=0., l10=0., l11=0.;
@@ -6212,6 +6212,7 @@ int perturb_einstein(
   a2 = a * a;
   a_prime_over_a = ppw->pvecback[pba->index_bg_H]*a;
   s2_squared = 1.-3.*pba->K/k2;
+  k2_eff = k2*s2_squared;
 
   /** - sum up perturbations from all species */
   class_call(perturb_total_stress_energy(ppr,pba,pth,ppt,index_md,k,y,ppw),
@@ -6383,7 +6384,7 @@ int perturb_einstein(
           ppw->pvecmetric[ppw->index_mt_h_prime] = y[ppw->pv->index_pt_h_prime_from_trace_smg];
         }
         else{
-          ppw->pvecmetric[ppw->index_mt_h_prime] = (- 4.*pow(H,-1)*pow(k,2)*y[ppw->pv->index_pt_eta]*pow(a,-1) - 6.*pow(H,-1)*pow(M2,-1)*ppw->delta_rho*a + (3.*bra + kin)*2.*H*ppw->pvecmetric[ppw->index_mt_vx_prime_smg]*a + (2.*bra*pow(k,2) + (-18. + 15.*bra + 2.*kin)*rho_smg*pow(a,2) + (-18.*DelM2 + 15.*bra*M2 + 2.*kin*M2)*rho_tot*pow(M2,-1)*pow(a,2) + (-2.*DelM2 + bra*M2)*9.*pow(M2,-1)*p_tot*pow(a,2) + 9.*(-2. + bra)*p_smg*pow(a,2))*ppw->pvecmetric[ppw->index_mt_vx_smg])*pow(-2. + bra,-1);
+          ppw->pvecmetric[ppw->index_mt_h_prime] = (- 4.*pow(H,-1)*k2_eff*y[ppw->pv->index_pt_eta]*pow(a,-1) - 6.*pow(H,-1)*pow(M2,-1)*ppw->delta_rho*a + (3.*bra + kin)*2.*H*ppw->pvecmetric[ppw->index_mt_vx_prime_smg]*a + (2.*bra*pow(k,2) + (-18. + 15.*bra + 2.*kin)*rho_smg*pow(a,2) + (-18.*DelM2 + 15.*bra*M2 + 2.*kin*M2)*rho_tot*pow(M2,-1)*pow(a,2) + (-2.*DelM2 + bra*M2)*9.*pow(M2,-1)*p_tot*pow(a,2) + 9.*(-2. + bra)*p_smg*pow(a,2))*ppw->pvecmetric[ppw->index_mt_vx_smg])*pow(-2. + bra,-1);
         }
 
         /* eventually, infer radiation streaming approximation for gamma and ur (this is exactly the right place to do it because the result depends on h_prime) */
@@ -6408,12 +6409,18 @@ int perturb_einstein(
         }
 
 
-        /* second equation involving total velocity */
-        ppw->pvecmetric[ppw->index_mt_eta_prime] = 1./2.*bra*H*ppw->pvecmetric[ppw->index_mt_vx_prime_smg]*a + 3./2.*pow(k,-2)*pow(M2,-1)*ppw->rho_plus_p_theta*pow(a,2) + (((-3.) + bra)*1./2.*rho_smg*pow(a,2) + (-3.*DelM2 + bra*M2)*1./2.*rho_tot*pow(M2,-1)*pow(a,2) + DelM2*(-3.)/2.*pow(M2,-1)*p_tot*pow(a,2) + (-3.)/2.*p_smg*pow(a,2))*ppw->pvecmetric[ppw->index_mt_vx_smg];  /* eta' */
+        /* second equation involving total velocity.  In a curved
+         * synchronous scalar harmonic the momentum constraint carries
+         * k^2-3K = k2_eff and a +K h'/2 source, reducing exactly to
+         * the CLASS GR expression when SMG sources are absent. */
+        {
+          double eta_prime_flat_smg = 1./2.*bra*H*ppw->pvecmetric[ppw->index_mt_vx_prime_smg]*a + 3./2.*pow(k,-2)*pow(M2,-1)*ppw->rho_plus_p_theta*pow(a,2) + (((-3.) + bra)*1./2.*rho_smg*pow(a,2) + (-3.*DelM2 + bra*M2)*1./2.*rho_tot*pow(M2,-1)*pow(a,2) + DelM2*(-3.)/2.*pow(M2,-1)*p_tot*pow(a,2) + (-3.)/2.*p_smg*pow(a,2))*ppw->pvecmetric[ppw->index_mt_vx_smg];
+          ppw->pvecmetric[ppw->index_mt_eta_prime] = (k2*eta_prime_flat_smg + 0.5*pba->K*ppw->pvecmetric[ppw->index_mt_h_prime])/k2_eff;
+        }  /* eta' */
 
 
         /* third equation involving total pressure */
-        ppw->pvecmetric[ppw->index_mt_h_prime_prime] = 2.*pow(D,-1)*pow(k,2)*l1*y[ppw->pv->index_pt_eta] + 2.*H*pow(D,-1)*l3*ppw->pvecmetric[ppw->index_mt_h_prime]*a + (-9.)*kin*pow(D,-1)*pow(M2,-1)*ppw->delta_p*pow(a,2) + 3.*pow(H,2)*pow(D,-1)*l4*ppw->pvecmetric[ppw->index_mt_vx_prime_smg]*pow(a,2) + (2.*H*pow(D,-1)*pow(k,2)*l5*a + 6.*pow(H,3)*pow(D,-1)*l6*pow(a,3))*ppw->pvecmetric[ppw->index_mt_vx_smg];
+        ppw->pvecmetric[ppw->index_mt_h_prime_prime] = 2.*pow(D,-1)*k2_eff*l1*y[ppw->pv->index_pt_eta] + 2.*H*pow(D,-1)*l3*ppw->pvecmetric[ppw->index_mt_h_prime]*a + (-9.)*kin*pow(D,-1)*pow(M2,-1)*ppw->delta_p*pow(a,2) + 3.*pow(H,2)*pow(D,-1)*l4*ppw->pvecmetric[ppw->index_mt_vx_prime_smg]*pow(a,2) + (2.*H*pow(D,-1)*pow(k,2)*l5*a + 6.*pow(H,3)*pow(D,-1)*l6*pow(a,3))*ppw->pvecmetric[ppw->index_mt_vx_smg];
 
 
         /* alpha = (h'+6eta')/2k^2 */
@@ -6437,7 +6444,7 @@ int perturb_einstein(
         if (qs_array_smg[ppw->approx[ppw->index_ap_qs_smg]] == 0) {
 
           /* scalar field equation. This is the right place to evaluate it, since when rsa is on the radiation density gets updated */
-          ppw->pvecmetric[ppw->index_mt_vx_prime_prime_smg] = (1./2.*l2*ppw->pvecmetric[ppw->index_mt_h_prime] + (bra + 2.*run + (-2.)*ten + bra*ten)*pow(H,-1)*pow(k,2)*y[ppw->pv->index_pt_eta]*pow(a,-1) + (-9.)/2.*bra*pow(H,-1)*pow(M2,-1)*ppw->delta_p*a + H*l10*ppw->pvecmetric[ppw->index_mt_vx_prime_smg]*a + ((bra + 2.*run + (-2.)*ten + bra*ten + l2)*(-1.)*pow(k,2) + pow(H,2)*l9*pow(a,2))*ppw->pvecmetric[ppw->index_mt_vx_smg])/D;
+          ppw->pvecmetric[ppw->index_mt_vx_prime_prime_smg] = (1./2.*l2*ppw->pvecmetric[ppw->index_mt_h_prime] + (bra + 2.*run + (-2.)*ten + bra*ten)*pow(H,-1)*k2_eff*y[ppw->pv->index_pt_eta]*pow(a,-1) + (-9.)/2.*bra*pow(H,-1)*pow(M2,-1)*ppw->delta_p*a + H*l10*ppw->pvecmetric[ppw->index_mt_vx_prime_smg]*a + ((bra + 2.*run + (-2.)*ten + bra*ten + l2)*(-1.)*pow(k,2) + pow(H,2)*l9*pow(a,2))*ppw->pvecmetric[ppw->index_mt_vx_smg])/D;
           /* This is the previously used equation (where also h^\prime has been decoupled) */
           // ppw->pvecmetric[ppw->index_mt_vx_prime_prime_smg] = (-2.)*pow((-2.) + bra,-1)*cs2num*pow(H,-1)*pow(D,-1)*pow(k,2)*y[ppw->pv->index_pt_eta]*pow(a,-1) + (-3.)*pow((-2.) + bra,-1)*pow(H,-1)*pow(D,-1)*l2*pow(M2,-1)*ppw->delta_rho*a + (-9.)/2.*bra*pow(H,-1)*pow(D,-1)*pow(M2,-1)*ppw->delta_p*a + 8.*pow((-2.) + bra,-1)*H*pow(D,-1)*l7*ppw->pvecmetric[ppw->index_mt_vx_prime_smg]*a + (cs2num*pow(k,2) + (-4.)*pow(H,2)*l8*pow(a,2))*2.*pow((-2.) + bra,-1)*pow(D,-1)*ppw->pvecmetric[ppw->index_mt_vx_smg];
 
@@ -6573,14 +6580,15 @@ int perturb_einstein(
     if (pba->has_smg == _FALSE_) {
       ppw->pvecmetric[ppw->index_mt_gw_prime_prime] = -2.*a_prime_over_a*y[ppw->pv->index_pt_gwdot]-(k2+2.*pba->K)*y[ppw->pv->index_pt_gw]+ppw->gw_source;
     }
-    /* modified version if gravity is non-standard. Note that no curvature is allowed in this case */
+    /* modified version if gravity is non-standard, including the
+     * curved tensor harmonic eigenvalue that reduces to k^2+2K in GR. */
     else{
 
       double M2 = ppw->pvecback[pba->index_bg_M2_smg];
       double run = ppw->pvecback[pba->index_bg_mpl_running_smg];
       double c_t2 = (1. + ppw->pvecback[pba->index_bg_tensor_excess_smg]);
 
-      ppw->pvecmetric[ppw->index_mt_gw_prime_prime] = -(2. + run)*a_prime_over_a*y[ppw->pv->index_pt_gwdot]-k2*c_t2*y[ppw->pv->index_pt_gw]+ppw->gw_source/M2;
+      ppw->pvecmetric[ppw->index_mt_gw_prime_prime] = -(2. + run)*a_prime_over_a*y[ppw->pv->index_pt_gwdot]-c_t2*(k2+2.*pba->K)*y[ppw->pv->index_pt_gw]+ppw->gw_source/M2;
     }
 
   }
@@ -9578,8 +9586,10 @@ int perturb_rsa_delta_and_theta(
   /* - define local variables */
 
   double k2;
+  double s2_squared;
 
   k2 = k*k;
+  s2_squared = 1. - 3.*pba->K/k2;
 
   double a2;
 
@@ -9644,12 +9654,12 @@ int perturb_rsa_delta_and_theta(
         /* If smg correct gamma density */
         if (pba->has_smg == _TRUE_) {
           ppw->rsa_delta_g = 4./k2*(a_prime_over_a*ppw->pvecmetric[ppw->index_mt_h_prime]
-                                     -k2*y[ppw->pv->index_pt_eta]
+                                     -k2*s2_squared*y[ppw->pv->index_pt_eta]
                                     +9./2.*a2*ppw->pvecmetric[ppw->index_mt_rsa_p_smg]);
         }
         else {
           ppw->rsa_delta_g = 4./k2*(a_prime_over_a*ppw->pvecmetric[ppw->index_mt_h_prime]
-                                  -k2*y[ppw->pv->index_pt_eta]);
+                                  -k2*s2_squared*y[ppw->pv->index_pt_eta]);
         }
 
         ppw->rsa_theta_g = -0.5*ppw->pvecmetric[ppw->index_mt_h_prime];
@@ -9672,7 +9682,7 @@ int perturb_rsa_delta_and_theta(
                  (-a_prime_over_a*y[ppw->pv->index_pt_theta_b]
                   + ppw->pvecthermo[pth->index_th_cb2]*k2*y[ppw->pv->index_pt_delta_b]
                   -a_prime_over_a*ppw->pvecmetric[ppw->index_mt_h_prime]
-                  +k2*y[ppw->pv->index_pt_eta]
+                  +k2*s2_squared*y[ppw->pv->index_pt_eta]
                   -9./2.*a2*ppw->pvecmetric[ppw->index_mt_rsa_p_smg]));
         }
         else {
@@ -9685,7 +9695,7 @@ int perturb_rsa_delta_and_theta(
                  (-a_prime_over_a*y[ppw->pv->index_pt_theta_b]
                   + ppw->pvecthermo[pth->index_th_cb2]*k2*y[ppw->pv->index_pt_delta_b]
                   -a_prime_over_a*ppw->pvecmetric[ppw->index_mt_h_prime]
-                  +k2*y[ppw->pv->index_pt_eta]));
+                  +k2*s2_squared*y[ppw->pv->index_pt_eta]));
         }
 
     }
@@ -9698,13 +9708,13 @@ int perturb_rsa_delta_and_theta(
         }
         else {
           ppw->rsa_delta_ur = 4./k2*(a_prime_over_a*ppw->pvecmetric[ppw->index_mt_h_prime]
-                                     -k2*y[ppw->pv->index_pt_eta]);
+                                     -k2*s2_squared*y[ppw->pv->index_pt_eta]);
           ppw->rsa_theta_ur = -0.5*ppw->pvecmetric[ppw->index_mt_h_prime];
 
           /* If smg correct ur density */
           if (pba->has_smg == _TRUE_) {
             ppw->rsa_delta_ur = 4./k2*(a_prime_over_a*ppw->pvecmetric[ppw->index_mt_h_prime]
-                                     -k2*y[ppw->pv->index_pt_eta]
+                                     -k2*s2_squared*y[ppw->pv->index_pt_eta]
                                     +9./2.*a2*ppw->pvecmetric[ppw->index_mt_rsa_p_smg]);
           }
         }

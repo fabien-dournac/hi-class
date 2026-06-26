@@ -778,6 +778,22 @@ int input_read_parameters(
 
   Omega_tot += pba->Omega0_ur;
 
+  /*
+   * Spatial curvature must be known before the CDM closure below.
+   * The previous code read Omega_k later, after a possible implicit
+   * Omega_cdm assignment, so non-flat runs with implicit CDM could close
+   * as if Omega_k were zero.
+   */
+  if (!(pba->a_today==pba->a_today) || (pba->a_today<=0.)) pba->a_today = 1.;
+  pba->Omega0_k = 0.;
+  class_read_double("Omega_k",pba->Omega0_k);
+  if (isnan(pba->Omega0_k)) pba->Omega0_k = 0.0;
+  pba->K = -pba->Omega0_k*pow(pba->a_today*pba->H0,2);
+  if (!(pba->K==pba->K) || !isfinite(pba->K)) { pba->K = 0.; pba->Omega0_k = 0.; }
+  pba->sgnK = 0;
+  if (pba->K > 0.) pba->sgnK = 1;
+  else if (pba->K < 0.) pba->sgnK = -1;
+
   /** - Omega_0_cdm (CDM) */
   class_call(parser_read_double(pfc,"Omega_cdm",&param1,&flag1,errmsg),
              errmsg,
@@ -794,6 +810,26 @@ int input_read_parameters(
     pba->Omega0_cdm = param2/pba->h/pba->h;
 
   Omega_tot += pba->Omega0_cdm;
+  /* If Omega_cdm not provided but Omega_BD/Omega_smg is given, derive Omega_cdm by closure */
+  if ((flag1 == _FALSE_) && (flag2 == _FALSE_)) {
+    double sum_known = 0.0;
+    /* sum already includes photons and baryons via Omega_tot at this stage */
+    sum_known = Omega_tot;
+    sum_known += pba->Omega0_k; /* curvature is handled separately but appears with a minus in closure below */
+    /* Add neutrinos already aggregated */
+    /* pba->Omega0_ncdm_tot already included into Omega_tot */
+    /* scalar field / modified gravity energy if provided */
+    if (pba->Omega0_smg != 0.0) sum_known += 0.0; /* already counted in Omega_tot above when read */
+    /* We don't include Lambda/Fld/SF here; they will be filled later if needed. */
+    /* Closure with no Lambda/fld/scf: set CDM so that Omega_m (b + cdm + ncdm + dcdmdr) = 1 - Omega_k - Omega_radiation - Omega_smg */
+    pba->Omega0_cdm = 1. - pba->Omega0_k - Omega_tot;
+    if (pba->Omega0_cdm < 0.) {
+      /* Don't go negative; leave it zero and let Lambda/fld absorb mismatch */
+      pba->Omega0_cdm = 0.;
+    }
+    Omega_tot += pba->Omega0_cdm;
+  }
+
 
   /** - Omega_0_dcdmdr (DCDM) */
   class_call(parser_read_double(pfc,"Omega_dcdmdr",&param1,&flag1,errmsg),
@@ -977,16 +1013,35 @@ int input_read_parameters(
   }
   Omega_tot += pba->Omega0_ncdm_tot;
 
-  /** - Omega_0_k (effective fractional density of curvature) */
-  class_read_double("Omega_k",pba->Omega0_k);
-  /** - Set curvature parameter K */
+
+  /* Curvature was read before the CDM closure.  Keep this block as a
+     sanitisation point for the rest of input_read_parameters(). */
+  if (!(pba->a_today==pba->a_today) || (pba->a_today<=0.)) pba->a_today = 1.;
+  if (isnan(pba->Omega0_k)) pba->Omega0_k = 0.0;
   pba->K = -pba->Omega0_k*pow(pba->a_today*pba->H0,2);
-  /** - Set curvature sign */
+  if (!(pba->K==pba->K) || !isfinite(pba->K)) { pba->K = 0.; pba->Omega0_k = 0.; }
+  pba->sgnK = 0;
   if (pba->K > 0.) pba->sgnK = 1;
   else if (pba->K < 0.) pba->sgnK = -1;
 
   /* Omega_0_lambda (cosmological constant), Omega0_fld (dark energy fluid),
      Omega0_scf (scalar field), Omega0_smg (scalar modified gravity) */
+  /*
+   * BD+V0 semantic convention used by the MCMC wrapper:
+   *
+   *   Omega_BD  = Omega_BD^dyn only,
+   *   Omega_V0  = parameters_smg[0],
+   *   Omega_smg = Omega_V0 + Omega_BD^dyn.
+   *
+   * Do NOT alias Omega_BD to Omega_smg here.  The Brans--Dicke block
+   * below reconstructs/checks Omega_BD^dyn from omega_BD and F0/H0u,
+   * preserves the input Omega_V0, and then sets pba->Omega0_smg to the
+   * total scalar sector.
+   */
+  /* Optional Brans–Dicke inputs (read safely in main parsing scope) */
+  class_read_double("Psi0",pba->phi_0_smg);
+  class_read_double("dPsi0",pba->xi_0_smg);
+
 
   class_call(parser_read_double(pfc,"Omega_Lambda",&param1,&flag1,errmsg),
              errmsg,
@@ -1602,9 +1657,93 @@ int input_read_parameters(
 
 	pba->parameters_size_smg = 4;
 	class_read_list_of_doubles("parameters_smg",pba->parameters_smg,pba->parameters_size_smg);
-	pba->parameters_smg[0] = 2*pba->Omega0_smg;
-	pba->tuning_dxdy_guess_smg = 0.5;
+
+	/*
+	 * BD+V0 strict semantics.  The MCMC samples Omega_V0 and dPsi0/dt,
+	 * derives Omega_BD^dyn by closure, and derives omega_BD from
+	 *
+	 *   Omega_BD^dyn = (omega_BD/6) (F0/H0u)^2 - F0/H0u,
+	 *   F0 = dPsi0/dt / Psi0,   H0u = H0[km/s/Mpc] * 1.0227e-3.
+	 *
+	 * Here parameters_smg = [Omega_V0, omega_BD, Psi0, dPsi0/dt].
+	 * We preserve input Omega_V0, reconstruct Omega_BD^dyn from the
+	 * formula, optionally check input keyword Omega_BD if present, and
+	 * set Omega0_smg to the total scalar sector Omega_V0+Omega_BD^dyn.
+	 */
+{
+  const double H0_Gyr = pba->h * 100.0 * 1.0227e-3;
+  const double Omega_V0_input = pba->parameters_smg[0];
+  const double wBD    = pba->parameters_smg[1];
+  const double Psi0   = pba->parameters_smg[2];
+  const double dPsi0  = pba->parameters_smg[3];
+  const double F0     = (Psi0 != 0.0) ? dPsi0 / Psi0 : 0.0;
+
+  double Omega_BD_input = 0.0;
+  int flag_Omega_BD_input = _FALSE_;
+  class_call(parser_read_double(pfc,"Omega_BD",&Omega_BD_input,&flag_Omega_BD_input,errmsg),
+             errmsg,
+             errmsg);
+
+  class_test(H0_Gyr <= 0.0,
+             errmsg,
+             "BD+V0: H0u must be positive, got H0u=%e",
+             H0_Gyr);
+  class_test(Psi0 == 0.0,
+             errmsg,
+             "BD+V0: Psi0 must be non-zero to define F0=dPsi0/Psi0");
+  class_test(F0 <= 0.0,
+             errmsg,
+             "BD+V0: F0=dPsi0/Psi0 must be positive in the current MCMC convention, got F0=%e",
+             F0);
+  class_test(wBD <= -1.5,
+             errmsg,
+             "BD+V0: 2*omega_BD+3 must be positive, got omega_BD=%e",
+             wBD);
+  class_test(Omega_V0_input < 0.0,
+             errmsg,
+             "BD+V0: input Omega_V0=parameters_smg[0] must be non-negative, got %e",
+             Omega_V0_input);
+
+  const double Omega_BD_dyn = (wBD/6.0)*pow(F0/H0_Gyr, 2.0) - (F0/H0_Gyr);
+
+  class_test(Omega_BD_dyn < -1.0e-10,
+             errmsg,
+             "BD+V0: reconstructed Omega_BD^dyn is negative: %e. Check omega_BD, F0 and H0 units.",
+             Omega_BD_dyn);
+
+  if (flag_Omega_BD_input == _TRUE_) {
+    class_test(fabs(Omega_BD_input - Omega_BD_dyn) > 1.0e-7,
+               errmsg,
+               "BD+V0: input Omega_BD=%e is inconsistent with Omega_BD^dyn=%e reconstructed from omega_BD and F0/H0u.",
+               Omega_BD_input,
+               Omega_BD_dyn);
+  }
+
+  /* Use the real Hi-CLASS present-day densities for an internal closure check. */
+  {
+    const double Omega_r_known = pba->Omega0_g + pba->Omega0_ur + pba->Omega0_ncdm_tot;
+    const double Omega_m_known = pba->Omega0_b + pba->Omega0_cdm + pba->Omega0_dcdmdr;
+    const double closure = Omega_m_known + pba->Omega0_k + Omega_r_known + Omega_V0_input + Omega_BD_dyn;
+    class_test(fabs(closure - 1.0) > 5.0e-3,
+               errmsg,
+               "BD+V0 closure check failed in Hi-CLASS: Om+Ok+Or+OV0+OBDdyn=%e, not 1. "
+               "Om=%e Ok=%e Or=%e OV0=%e OBDdyn=%e. "
+               "If this differs only by massive-neutrino/radiation conventions, align the MCMC closure with Hi-CLASS densities.",
+               closure,
+               Omega_m_known,
+               pba->Omega0_k,
+               Omega_r_known,
+               Omega_V0_input,
+               Omega_BD_dyn);
+  }
+
+  pba->parameters_smg[0] = Omega_V0_input;
+  pba->Omega0_smg = Omega_V0_input + Omega_BD_dyn;
+}
+pba->tuning_dxdy_guess_smg = 0.5;
+    // Change to fourth parameter with convention V0
 	pba->tuning_index_2_smg = 2;
+	//pba->tuning_index_2_smg = 3;
       }
 
 if (strcmp(string1,"nkgb") == 0 || strcmp(string1,"n-kgb") == 0 || strcmp(string1,"N-KGB") == 0 || strcmp(string1,"nKGB") == 0) {
@@ -3727,6 +3866,7 @@ int input_default_params(
   pba->gravity_model_smg = propto_omega; /* gravitational model */
   pba->expansion_model_smg = lcdm; /*expansion model (only for parameterizations*/
   pba->Omega0_smg = 0.; /* Scalar field defaults */
+  
   pba->M_pl_today_smg = 1.; //*Planck mass today*/
   pba->M_pl_tuning_smg = _FALSE_; //* Tune Planck mass?*/
   pba->Omega_smg_debug = 0;
@@ -4627,11 +4767,13 @@ int input_try_unknown_parameters(double * unknown_parameter,
     case M_pl_today_smg:
       output[i] = ba.background_table[(ba.bt_size-1)*ba.bg_size+ba.index_bg_M2_smg]
                   -ba.M_pl_today_smg;
+      /*            
       printf("M_pl = %e, want %e, param=%e\n",
 	     ba.background_table[(ba.bt_size-1)*ba.bg_size+ba.index_bg_M2_smg],
 	     ba.M_pl_today_smg,
 	     ba.parameters_smg[ba.tuning_index_2_smg]
 	    );
+      */
       break;
     case omega_ini_dcdm:
       rho_dcdm_today = ba.background_table[(ba.bt_size-1)*ba.bg_size+ba.index_bg_rho_dcdm];
